@@ -1,0 +1,25 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ \"$CLAUDE_CODE_REMOTE\" = \"true\" ]; then python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/cloud_guard.py\" || exit 2; fi"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ \"$CLAUDE_CODE_REMOTE\" = \"true\" ]; then echo 'Cloud run budget: one task per run, aim to finish within 30 minutes and about 40 tool calls. If you will exceed that, or a guardrail blocks you, stop and report. Rules: see CLAUDE.md, Cloud session rules.'; fi"
+          }
+        ]
+      }
+    ]
+  }
+}

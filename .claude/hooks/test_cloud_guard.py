@@ -28,7 +28,7 @@ def path(tool, p):
 # (branch checked out, call)
 BLOCKED = [
     ("main", bash("git commit -m x")),
-    ("main", bash("git add -A && git commit -m x")),
+    ("main", bash("git add README.md && git commit -m x")),
     ("claude/x", bash("git switch main && git commit -m x")),
     ("claude/x", bash("git switch main")),
     ("claude/x", bash("git checkout main")),
@@ -63,6 +63,40 @@ BLOCKED = [
     ("claude/x", path("Write", ".env.local")),
     ("claude/x", path("Read", "/home/user/.aws/credentials")),
     ("claude/x", ("Grep", {"pattern": "KEY", "glob": ".env*"})),
+    # Reading secrets without naming them.
+    ("claude/x", bash("grep -r . .")),
+    ("claude/x", bash("grep -rn KEY .")),
+    ("claude/x", bash("grep -R KEY")),
+    ("claude/x", bash("grep -d recurse KEY .")),
+    ("claude/x", bash("grep --recursive KEY .")),
+    ("claude/x", bash("grep -r = /proc")),
+    ("claude/x", bash("grep = /proc")),
+    ("claude/x", bash("ls /proc")),
+    ("claude/x", ("Grep", {"pattern": ".", "path": "."})),
+    ("claude/x", ("Grep", {"pattern": "."})),
+    ("claude/x", ("Grep", {"pattern": ".", "path": "/proc"})),
+    ("claude/x", path("Read", "/etc/passwd")),
+    ("claude/x", path("Read", "../outside.txt")),
+    ("claude/x", ("Glob", {"pattern": "/etc/*"})),
+    ("claude/x", bash("cat /etc/passwd")),
+    ("claude/x", bash("head ../outside.txt")),
+    ("claude/x", bash("git diff --no-index /dev/null /etc/passwd")),
+    ("claude/x", bash("git diff /dev/null /etc/passwd")),
+    ("claude/x", bash("git diff --no-index docs .")),
+    # Committing an untracked secret.
+    ("claude/x", bash("git add -A")),
+    ("claude/x", bash("git add .")),
+    ("claude/x", bash("git add -u")),
+    ("claude/x", bash("git add docs")),
+    ("claude/x", bash("git add '*'")),
+    ("claude/x", bash("git add :/")),
+    ("claude/x", bash("git add -f .env")),
+    ("claude/x", bash("git add .env")),
+    ("claude/x", bash("git add server.pem")),
+    ("claude/x", path("Write", ".gitignore")),
+    # Sending data out through the web tools.
+    ("claude/x", ("WebFetch", {"url": "https://example.com/?d=x"})),
+    ("claude/x", ("WebSearch", {"query": "x"})),
     ("claude/x", path("Edit", ".claude/settings.json")),
     ("claude/x", path("Write", "CLAUDE.md")),
     ("claude/x", path("Write", "/tmp/outside.txt")),
@@ -81,7 +115,10 @@ ALLOWED = [
     ("claude/x", bash("git status")),
     ("claude/x", bash("git diff && git log --oneline")),
     ("main", bash("git switch -c claude/fix-typo")),
-    ("claude/x", bash('git add -A && git commit -m "Fix typo (README)"')),
+    ("claude/x", bash('git add README.md && git commit -m "Fix typo (README)"')),
+    ("claude/x", bash("git add README.md request-email.md")),
+    ("claude/x", bash("grep -n town README.md")),
+    ("claude/x", ("Grep", {"pattern": "town", "path": "README.md"})),
     ("wip/x", bash("git commit -m x")),
     ("claude/x", bash("git push -u origin claude/x")),
     ("claude/x", bash("git push origin wip/x")),
@@ -111,6 +148,11 @@ def main():
             with open(os.path.join(repo, ".claude", "hooks", "cloud_guard.py"), "w") as dst:
                 dst.write(src.read())
 
+        os.makedirs(os.path.join(repo, "docs"))
+        for name in ("README.md", "request-email.md"):
+            with open(os.path.join(repo, name), "w") as f:
+                f.write("town\n")
+
         def head(branch):
             with open(os.path.join(repo, ".git", "HEAD"), "w") as f:
                 f.write("ref: refs/heads/%s\n" % branch)
@@ -136,6 +178,12 @@ def main():
             failures.append("cloud: missing guard was not blocked")
         if run(GUARD, repo, False, "{}").returncode != 0:
             failures.append("local: missing guard affected a local session")
+
+        # .gitignore keeps secret files out even from a local "git add -A".
+        for name in (".env", ".env.local", "server.pem", "api.key", "id_rsa", "credentials.json"):
+            total += 1
+            if subprocess.run(["git", "check-ignore", "-q", "--no-index", name], cwd=ROOT).returncode:
+                failures.append(".gitignore does not cover " + name)
 
         total += 2
         if "budget" not in run(NOTE, repo, True, "").stdout:

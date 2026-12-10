@@ -13,20 +13,22 @@ import sys
 PLAIN_TOOLS = {
     "TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "TaskOutput",
     "TaskStop", "BashOutput", "KillShell", "Task", "Agent", "ToolSearch", "Skill",
-    "AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "WebFetch", "WebSearch",
+    "AskUserQuestion", "EnterPlanMode", "ExitPlanMode",
 }
 READ_TOOLS = {"Read", "Glob", "Grep"}
 WRITE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 GITHUB_READ = re.compile(r"^mcp__github__(get|list|search)_\w+$")
 
 SECRET = re.compile(
-    r"(\.env(?![A-Za-z0-9])|credential|secret|\.netrc|\.npmrc|\.pypirc|\.ssh\b|"
+    r"(\.env|credential|secret|\.netrc|\.npmrc|\.pypirc|\.ssh\b|"
     r"\.aws\b|\.gnupg|id_rsa|id_ed25519|\.pem\b|\.key\b|token|\.config/gh|"
-    r"/proc/|\.git/config)",
+    r"/proc\b|\.git/config)",
     re.I,
 )
 WORK_BRANCH = re.compile(r"^(claude|wip)/[A-Za-z0-9._/-]+$")
 SIMPLE_COMMANDS = {"ls", "cat", "head", "tail", "wc", "grep", "pwd", "echo", "mkdir"}
+# No -r/-R/-d/-f or long options: grep must only read the files it is given.
+GREP_FLAGS = re.compile(r"^-[nilcvwxEFohHqs]+$")
 SELF_TEST = ["python3", ".claude/hooks/test_cloud_guard.py"]
 
 
@@ -58,17 +60,24 @@ def current_branch(cwd):
     return head[len(prefix):] if head.startswith(prefix) else None
 
 
-def check_path(path, event, writing):
+def resolve_inside(path, event):
+    """Return the real path, refusing anything outside the repository."""
     root = project_dir(event)
     full = os.path.realpath(os.path.join(event.get("cwd") or root, os.path.expanduser(path)))
     if SECRET.search(path) or SECRET.search(full):
         raise Blocked("credentials and .env files are off limits")
+    if full != root and not full.startswith(root + os.sep):
+        raise Blocked("paths outside the repository are not allowed")
+    return full
+
+
+def check_path(path, event, writing):
+    root = project_dir(event)
+    full = resolve_inside(path, event)
     if not writing:
         return
-    if full != root and not full.startswith(root + os.sep):
-        raise Blocked("writes outside the repository are not allowed")
     parts = [p.lower() for p in os.path.relpath(full, root).split(os.sep)]
-    if ".claude" in parts or ".git" in parts or parts[-1] in ("claude.md", "claude.local.md"):
+    if ".claude" in parts or ".git" in parts or parts[-1] in ("claude.md", "claude.local.md", ".gitignore"):
         raise Blocked("guardrail files can only be changed from a local session")
 
 
@@ -112,9 +121,22 @@ def check_git(words, event):
     if len(words) < 2:
         raise Blocked("bare git is not allowed")
     sub, args = words[1], words[2:]
-    if any(a.startswith(("--output", "--ext-diff", "--textconv")) for a in args):
+    # Prefixes, because git accepts abbreviated long options.
+    if any(a.startswith(("--ou", "--ext", "--textc", "--no-i", "-O")) for a in args):
         raise Blocked("that git option is not allowed")
-    if sub in ("status", "diff", "log", "show", "ls-files", "rev-parse", "add"):
+    if sub in ("status", "diff", "log", "show", "ls-files", "rev-parse"):
+        # A path outside the repository turns git diff into a plain file reader.
+        for a in args:
+            if not a.startswith("-"):
+                resolve_inside(a, event)
+        return
+    if sub == "add":
+        if not args:
+            raise Blocked("name each file: git add <file>")
+        for a in args:
+            if a.startswith(("-", ":")) or any(c in a for c in "*?[") \
+                    or os.path.isdir(resolve_inside(a, event)):
+                raise Blocked("name each file: git add <file> (no -A, ., folders or patterns)")
         return
     if sub == "branch":
         if all(a in ("-a", "-r", "-v", "-vv", "--show-current", "--list") for a in args):
@@ -151,6 +173,22 @@ def check_git(words, event):
     raise Blocked("git %s is not allowed in a cloud session" % sub)
 
 
+def check_simple(words, event):
+    name, args = words[0], words[1:]
+    if name in ("echo", "pwd"):
+        return
+    flags = [a for a in args if a.startswith("-")]
+    paths = [a for a in args if not a.startswith("-")]
+    if any(a.startswith("--") for a in flags):
+        raise Blocked("long options are not allowed for %s" % name)
+    if name == "grep":
+        if not all(GREP_FLAGS.match(a) for a in flags):
+            raise Blocked("recursive grep and pattern files are not allowed; name the files")
+        paths = paths[1:]  # the first is the pattern
+    for p in paths:
+        check_path(p, event, name == "mkdir")
+
+
 def check_bash(command, event):
     commands = split_commands(command)
     names = [w[1] if w[0] == "git" and len(w) > 1 else w[0] for w in commands]
@@ -166,8 +204,7 @@ def check_bash(command, event):
         if words[0] == "git":
             check_git(words, event)
         elif words[0] in SIMPLE_COMMANDS:
-            if words[0] == "mkdir" and any(".claude" in w or ".git" in w for w in words[1:]):
-                raise Blocked("guardrail files can only be changed from a local session")
+            check_simple(words, event)
         else:
             raise Blocked(
                 "'%s' is not on the cloud allow-list (no sending, submitting, "
@@ -181,6 +218,11 @@ def check(event):
     if tool == "Bash":
         check_bash(data["command"], event)
     elif tool in READ_TOOLS or tool in WRITE_TOOLS:
+        if tool == "Grep":
+            # A folder search would read untracked secret files.
+            target = data.get("path")
+            if not target or not os.path.isfile(resolve_inside(target, event)):
+                raise Blocked("Grep needs path set to a single file")
         keys = ["file_path", "notebook_path", "path", "glob"]
         if tool == "Glob":
             keys.append("pattern")
@@ -192,7 +234,7 @@ def check(event):
     else:
         raise Blocked(
             "tool %s is not on the cloud allow-list (no sending messages or email, "
-            "submitting requests, publishing or deploying)" % tool
+            "submitting requests, web access, publishing or deploying)" % tool
         )
 
 

@@ -25,7 +25,7 @@ SECRET = re.compile(
     r"/proc\b|\.git/config)",
     re.I,
 )
-WORK_BRANCH = re.compile(r"^(claude|wip)/[A-Za-z0-9._/-]+$")
+WORK_BRANCH = re.compile(r"^claude/[A-Za-z0-9._/-]+$")
 SIMPLE_COMMANDS = {"ls", "cat", "head", "tail", "wc", "grep", "pwd", "echo", "mkdir"}
 # No -r/-R/-d/-f or long options: grep must only read the files it is given.
 GREP_FLAGS = re.compile(r"^-[nilcvwxEFohHqs]+$")
@@ -148,7 +148,7 @@ def check_git(words, event):
             name = args[0]
         if name and WORK_BRANCH.match(name):
             return
-        raise Blocked("only switch to claude/... or wip/... branches")
+        raise Blocked("only switch to claude/... branches")
     if sub == "commit":
         # Only messages: -F, -t and friends would read arbitrary files.
         rest = list(args)
@@ -161,13 +161,13 @@ def check_git(words, event):
         branch = current_branch(event.get("cwd") or project_dir(event))
         if branch and WORK_BRANCH.match(branch):
             return
-        raise Blocked("commit only on a claude/... or wip/... branch, never main")
+        raise Blocked("commit only on a claude/... branch, never main")
     if sub == "push":
         rest = args[1:] if args[:1] in (["-u"], ["--set-upstream"]) else args
         if len(rest) == 2 and rest[0] == "origin" and WORK_BRANCH.match(rest[1]):
             return
         raise Blocked(
-            "the only push allowed is: git push -u origin claude/<name> (or wip/<name>). "
+            "the only push allowed is: git push -u origin claude/<name>. "
             "No main, force, delete, tags or refspecs"
         )
     raise Blocked("git %s is not allowed in a cloud session" % sub)

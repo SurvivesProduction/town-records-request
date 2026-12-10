@@ -6,7 +6,7 @@ A public email template for requesting assessor data. Everything committed here 
 
 These apply when `CLAUDE_CODE_REMOTE` is `true`. A hook (`.claude/hooks/cloud_guard.py`) enforces them; local sessions are not affected by the hook.
 
-- Work on a `claude/...` or `wip/...` branch. Never commit to or push `main`. Push only with `git push -u origin <branch>`.
+- Work on your own `claude/...` branch. Never commit to or push `main` or any other branch. Push only with `git push -u origin claude/<name>`.
 - Never force push, delete a remote branch or push tags.
 - Never send a message or email, and never submit a records request to anyone. Drafting text in a file is fine; a person sends it.
 - Never read or write credentials, keys, tokens or `.env` files. Read only inside the repository, and search named files (no recursive grep).
